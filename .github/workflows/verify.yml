@@ -1,0 +1,119 @@
+name: ZoMi verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-2022]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Rebuild native dependencies for the target runner
+        run: npm run rebuild:native
+
+      - name: Typecheck, lint, tests, and production build
+        run: npm run build
+
+      - name: Electron smoke
+        run: npm run smoke
+
+      - name: Electron E2E
+        run: npm run e2e
+
+      - name: macOS window lifecycle E2E
+        if: runner.os == 'macOS'
+        run: npm run e2e:lifecycle
+
+      - name: Build target-native directory package
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:dir
+
+      - name: Build Windows installer and zip
+        if: runner.os == 'Windows'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --x64 --config.npmRebuild=false --config.directories.output=dist/win-release-ci
+
+      - name: Install and smoke test Windows NSIS package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = $null
+          $process = $null
+          $uninstaller = $null
+          $installed = $false
+          $installDir = Join-Path $env:RUNNER_TEMP 'zomi-installed'
+          $userData = Join-Path $env:RUNNER_TEMP 'zomi-installer-user-data'
+          try {
+            if (Test-Path $installDir) { Remove-Item -Path $installDir -Recurse -Force }
+            if (Test-Path $userData) { Remove-Item -Path $userData -Recurse -Force }
+            $installer = Get-ChildItem -Path dist/win-release-ci -Filter '*Setup*.exe' | Select-Object -First 1
+            if (-not $installer) { throw 'Windows NSIS installer was not produced' }
+            $install = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "NSIS install failed with exit code $($install.ExitCode)" }
+            $app = Join-Path $installDir 'ZoMi.exe'
+            if (-not (Test-Path $app)) { throw "Installed ZoMi executable was not found at $app" }
+            $installed = $true
+            $process = Start-Process -FilePath $app -ArgumentList @('--no-sandbox', "--user-data-dir=$userData") -PassThru
+            Start-Sleep -Seconds 8
+            if ($process.HasExited) { throw "Installed ZoMi exited during smoke test with code $($process.ExitCode)" }
+            & taskkill.exe /PID $process.Id /T /F | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Could not stop the installed ZoMi smoke process" }
+            $process.WaitForExit()
+            $process = $null
+            $env:ZOMI_PACKAGED_BINARY = $app
+            npm run e2e:packaged
+            if ($LASTEXITCODE -ne 0) { throw "Installed Windows packaged E2E failed with exit code $LASTEXITCODE" }
+            Remove-Item Env:ZOMI_PACKAGED_BINARY -ErrorAction SilentlyContinue
+          } finally {
+            if ($process -and -not $process.HasExited) {
+              & taskkill.exe /PID $process.Id /T /F | Out-Null
+              if ($LASTEXITCODE -ne 0) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+            }
+            $cleanupError = $null
+            try {
+              $uninstaller = Get-ChildItem -Path $installDir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($installed -and -not $uninstaller) { throw 'NSIS uninstaller was not installed' }
+              if ($uninstaller) {
+                $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+                if ($uninstall.ExitCode -ne 0) { throw "NSIS uninstall failed with exit code $($uninstall.ExitCode)" }
+                if (Test-Path $installDir) { throw "NSIS uninstall left installation directory $installDir" }
+              }
+            } catch {
+              $cleanupError = $_
+            }
+            Remove-Item Env:ZOMI_PACKAGED_BINARY -ErrorAction SilentlyContinue
+            if (Test-Path $userData) { Remove-Item -Path $userData -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($cleanupError) { throw $cleanupError }
+          }
+
+      - name: Packaged Electron smoke
+        run: npm run smoke:packaged
+
+      - name: Packaged Electron Terminal E2E
+        run: npm run e2e:packaged
