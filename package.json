@@ -4,6 +4,19 @@
   "private": true,
   "description": "ZoMi — a local-first desktop coding agent",
   "author": "ZoMi",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leovrgod/ZoMi.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Leovrgod/ZoMi/issues"
+  },
+  "homepage": "https://github.com/Leovrgod/ZoMi#readme",
+  "engines": {
+    "node": ">=22.19.0",
+    "npm": ">=10.0.0"
+  },
   "main": "out/main/index.js",
   "type": "module",
   "scripts": {
