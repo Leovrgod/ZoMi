@@ -6,6 +6,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/compact", description: "Compact the current Pi session" },
   { name: "/model", description: "Switch the active model", requiresArgument: true },
   { name: "/new", description: "Create a new Thread" },
+  { name: "/fork", description: "Fork this Thread into a new conversation" },
+  { name: "/review", description: "Open the Review panel" },
+  { name: "/worktree", description: "Create a Thread on an isolated Git worktree" },
   { name: "/settings", description: "Open Settings" },
 ];
 

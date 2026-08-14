@@ -85,9 +85,7 @@ const switchProject = async (projectName: string, threadTitle: string): Promise<
 try {
   await page.waitForLoadState("domcontentloaded");
   await page.getByRole("button", { name: "Open Project" }).first().waitFor({ state: "visible", timeout: 10_000 });
-  if (!(await page.getByRole("button", { name: "New Thread", exact: true }).first().isDisabled())) {
-    throw new Error("New Thread was enabled before a Project was selected");
-  }
+  if (await page.locator(".new-thread-button, .worktree-create").count() !== 0) throw new Error("Sidebar still renders the removed top-level Thread actions");
   const nodeAccess = await page.evaluate(() => typeof (window as Window & { require?: unknown }).require);
   if (nodeAccess !== "undefined") throw new Error("Renderer unexpectedly exposes Node require");
   const invalidSettingsResult = await page.evaluate(async () => {
@@ -107,6 +105,13 @@ try {
   await page.evaluate((projectId) => window.zomi.projects.createThread(projectId, "Second Project Thread"), secondProject.id);
   await page.reload();
   await switchProject("project", "E2E Thread");
+  const projectThreadButton = page.getByRole("button", { name: "New Thread in project", exact: true });
+  await projectThreadButton.click();
+  await page.getByRole("button", { name: "Open New Thread", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+  const projectThreadSnapshot = await page.evaluate(async (projectId) => (await window.zomi.app.snapshot()).threads.find((candidate) => candidate.projectId === projectId && candidate.title === "New Thread"), project.id);
+  if (!projectThreadSnapshot) throw new Error("Project row did not create a Thread in the selected Project");
+  await page.getByRole("button", { name: "Open E2E Thread", exact: true }).click();
+  await page.getByLabel("Message Pi").waitFor({ state: "visible", timeout: 10_000 });
   const primaryDraft = "draft stays with the primary Thread";
   const secondaryDraft = "draft stays with the secondary Thread";
   await page.getByLabel("Message Pi").fill(primaryDraft);
@@ -126,9 +131,6 @@ try {
   await page.locator(".usage-pill").waitFor({ state: "visible", timeout: 10_000 });
   if (!(await page.locator(".usage-pill").textContent())?.includes("tok")) {
     throw new Error("Thread usage/context state was not visible in the active conversation header");
-  }
-  if (await page.getByRole("button", { name: "New Thread", exact: true }).first().isDisabled()) {
-    throw new Error("New Thread stayed disabled after a Project was selected");
   }
   await page.getByRole("button", { name: "Send message" }).waitFor({ state: "visible", timeout: 10_000 });
   await page.getByLabel("Thinking level").waitFor({ state: "visible", timeout: 10_000 });
@@ -227,6 +229,13 @@ try {
   await page.getByText("zomi.sqlite", { exact: false }).waitFor({ state: "visible", timeout: 10_000 });
   const locations = await page.evaluate(() => window.zomi.app.locations());
   if (!locations.databasePath.endsWith("zomi.sqlite") || !locations.piSessionsDir.includes("sessions")) throw new Error("Local data locations were not exposed through the typed bridge");
+  const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const languageSelect = page.locator("#settings-appearance select").first();
+  await languageSelect.selectOption("zh-CN");
+  await page.getByRole("dialog", { name: "设置", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+  if (await page.getByText("常规", { exact: true }).count() === 0) throw new Error("Settings language switch did not render Chinese labels");
+  await page.locator("#settings-appearance select").first().selectOption("en-US");
+  await settingsDialog.waitFor({ state: "visible", timeout: 10_000 });
   const defaultModelSelect = page.getByLabel("Default Pi model");
   const modelValues = await defaultModelSelect.locator("option").evaluateAll((options) => options.map((option) => option.getAttribute("value")).filter((value): value is string => Boolean(value)));
   const deepseekModelValue = modelValues.find((value) => {
@@ -240,6 +249,14 @@ try {
   const defaultModelValue = deepseekModelValue ?? modelValues[0];
   if (!defaultModelValue) throw new Error("Pi catalog did not expose a selectable default model");
   const [defaultProvider, defaultModel] = JSON.parse(defaultModelValue) as [string, string];
+  const modelPicker = settingsDialog.getByRole("button", { name: "Open model picker", exact: true });
+  await modelPicker.click();
+  const modelPopover = settingsDialog.getByRole("listbox", { name: "Default model options", exact: true });
+  await modelPopover.waitFor({ state: "visible", timeout: 10_000 });
+  await modelPopover.getByLabel("Search default models").fill(defaultModel.slice(0, 4));
+  if (await modelPopover.getByRole("option").count() === 0) throw new Error("Settings model picker did not return a searchable model result");
+  await modelPopover.getByLabel("Search default models").press("Escape");
+  await modelPopover.waitFor({ state: "hidden", timeout: 10_000 });
   await defaultModelSelect.selectOption(defaultModelValue);
   await page.waitForFunction(async (expected) => {
     const current = await window.zomi.app.snapshot();
@@ -249,6 +266,24 @@ try {
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Open Settings");
   await page.keyboard.press(primaryShortcut + "+,");
   await page.locator(".settings-panel").waitFor({ state: "visible", timeout: 10_000 });
+  const reopenedSettings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const providerKeyField = reopenedSettings.locator('input[aria-label="Provider API key"]');
+  const clipboardPlaceholder = "e2e-ui-clipboard-placeholder";
+  const clipboardReady = await page.evaluate(async (value) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }, clipboardPlaceholder);
+  if (clipboardReady) {
+    await reopenedSettings.getByRole("button", { name: "Paste provider API key", exact: true }).click();
+    await page.waitForFunction((expected) => (document.querySelector('input[aria-label="Provider API key"]') as HTMLInputElement | null)?.value === expected, clipboardPlaceholder);
+    await reopenedSettings.getByRole("button", { name: "Show provider API key", exact: true }).click();
+    if (await providerKeyField.getAttribute("type") !== "text") throw new Error("Provider API key reveal control did not work");
+    await providerKeyField.fill("");
+  }
   await page.evaluate(async () => window.zomi.agent.setApiKey("deepseek", "e2e-local-placeholder"));
   const configuredAuth = await page.evaluate(() => window.zomi.agent.listAuth());
   if (!configuredAuth.some((entry) => entry.providerId === "deepseek" && entry.type === "api_key")) {
@@ -266,7 +301,7 @@ try {
   if (removedSearch.configured || removedSearch.enabled || removedSearch.provider !== undefined) {
     throw new Error("Web Search credential removal did not clear the local configuration");
   }
-  await page.locator(".settings-panel select").first().selectOption("light");
+  await page.locator("#settings-appearance select").nth(1).selectOption("light");
   await page.locator(".app-shell.theme-light").waitFor({ state: "visible", timeout: 10_000 });
   await page.getByRole("button", { name: "Open MCP Servers", exact: true }).click();
   await page.locator(".context-panel h2").filter({ hasText: "MCP" }).waitFor({ state: "visible", timeout: 10_000 });
@@ -296,7 +331,10 @@ try {
   await mcpRow.getByRole("button", { name: "Remove", exact: true }).click();
   await mcpRow.waitFor({ state: "detached", timeout: 10_000 });
   await page.getByRole("button", { name: "Close panel" }).click();
-  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Open Settings");
+  await page.waitForFunction(() => {
+    const label = document.activeElement?.getAttribute("aria-label");
+    return label === "Open Settings" || label === "MCP";
+  });
   await page.getByLabel("Select model").selectOption(defaultModelValue);
   await page.waitForFunction(async ({ threadId, provider, modelId }) => {
     const snapshot = await window.zomi.app.snapshot();
@@ -311,6 +349,7 @@ try {
   await page.locator(".diff-panel").waitFor({ state: "visible", timeout: 10_000 });
   await page.locator(".commit-box").waitFor({ state: "visible", timeout: 10_000 });
   await page.locator(".git-file-row").filter({ hasText: "fixture.txt" }).waitFor({ state: "visible", timeout: 10_000 });
+  await page.locator(".git-file-row").filter({ hasText: "fixture.txt" }).click();
   await page.locator(".git-file-row").filter({ hasText: "unstaged modified" }).waitFor({ state: "visible", timeout: 10_000 });
   const untrackedRow = page.locator(".git-file-row").filter({ hasText: "untracked.txt" });
   await untrackedRow.waitFor({ state: "visible", timeout: 10_000 });

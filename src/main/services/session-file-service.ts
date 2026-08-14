@@ -1,5 +1,5 @@
-import { lstat, realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { copyFile, lstat, realpath } from "node:fs/promises";
+import { basename, extname, resolve } from "node:path";
 import { isPathInside } from "../../shared/permissions";
 
 export type SessionFileTrash = (path: string) => Promise<void>;
@@ -55,5 +55,28 @@ export class SessionFileService {
       throw new Error("This Pi session is still referenced by another Thread");
     }
     await this.trash(candidate);
+  }
+
+  async copySessionFile(sessionFile: string, destFile: string, sessionsDir: string): Promise<string> {
+    const sessionDirectory = resolve(sessionsDir);
+    const source = resolve(sessionFile);
+    const destination = resolve(destFile);
+    if (!isPathInside(sessionDirectory, source) || !isPathInside(sessionDirectory, destination)) {
+      throw new Error("Refusing to copy a Pi session outside ZoMi's local session directory");
+    }
+    const [canonicalDirectory, canonicalSource] = await Promise.all([realpath(sessionDirectory), realpath(source)]);
+    if (!isPathInside(canonicalDirectory, canonicalSource)) {
+      throw new Error("Refusing to copy a Pi session that resolves outside ZoMi's local session directory");
+    }
+    const details = await lstat(canonicalSource);
+    if (!details.isFile()) throw new Error("The Pi session path is not a regular file");
+    await copyFile(canonicalSource, destination);
+    return destination;
+  }
+
+  forkDestination(sessionsDir: string, threadId: string, sourceFile: string): string {
+    const extension = extname(sourceFile) || ".jsonl";
+    const safeName = "zomi-fork-" + threadId.replace(/[^A-Za-z0-9_-]/g, "") + extension;
+    return resolve(sessionsDir, basename(safeName));
   }
 }

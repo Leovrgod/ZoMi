@@ -24,6 +24,7 @@ const idSchema = z.string().min(1).max(200);
 const textSchema = z.string().min(1).max(100_000);
 const promptTextSchema = z.string().min(1).max(20_000_000);
 const settingsSchema = z.object({
+  language: z.enum(["en-US", "zh-CN"]),
   theme: z.enum(["system", "light", "dark"]),
   defaultPermissionProfile: z.enum(["read-only", "agent", "full-access"]),
   defaultProvider: z.string().max(200).optional(),
@@ -99,11 +100,24 @@ function registerIpc(): void {
     return getRuntime().addProject(result.filePaths[0]);
   });
 
-  ipcMain.handle("project:create-thread", (_event, projectId: unknown, title: unknown) => getRuntime().createThread(validate(idSchema, projectId), title === undefined ? undefined : validate(z.string().max(200), title)));
+  ipcMain.handle("project:create-thread", (_event, projectId: unknown, title: unknown, options: unknown) => {
+    const validatedOptions = options === undefined ? undefined : validate(z.object({
+      title: z.string().max(200).optional(),
+      worktree: z.boolean().optional(),
+      forkedFromThreadId: idSchema.optional(),
+      forkContext: z.string().max(20_000).optional(),
+    }), options);
+    const validatedProjectId = validate(idSchema, projectId);
+    const validatedTitle = title === undefined ? undefined : validate(z.string().max(200), title);
+    if (validatedOptions?.worktree) return getRuntime().createWorktreeThread(validatedProjectId, validatedTitle, validatedOptions);
+    return getRuntime().createThread(validatedProjectId, validatedTitle, validatedOptions);
+  });
   ipcMain.handle("project:rename-thread", (_event, threadId: unknown, title: unknown) => getRuntime().renameThread(validate(idSchema, threadId), validate(z.string().max(200), title)));
   ipcMain.handle("project:archive-thread", async (_event, threadId: unknown) => getRuntime().archiveThread(validate(idSchema, threadId)));
   ipcMain.handle("project:unarchive-thread", (_event, threadId: unknown) => getRuntime().unarchiveThread(validate(idSchema, threadId)));
   ipcMain.handle("project:delete-thread", (_event, threadId: unknown) => getRuntime().deleteThread(validate(idSchema, threadId)));
+  ipcMain.handle("project:fork-thread", (_event, threadId: unknown, messageId: unknown) => getRuntime().forkThread(validate(idSchema, threadId), messageId === undefined ? undefined : validate(idSchema, messageId)));
+  ipcMain.handle("project:revert-thread", (_event, threadId: unknown, messageId: unknown) => getRuntime().revertThread(validate(idSchema, threadId), validate(idSchema, messageId)));
 
   ipcMain.handle("agent:open", async (_event, threadId: unknown) => getRuntime().openThread(validate(idSchema, threadId)));
   ipcMain.handle("agent:prompt", async (_event, threadId: unknown, text: unknown, images: unknown) => getRuntime().prompt(
@@ -152,57 +166,76 @@ function registerIpc(): void {
   ));
   ipcMain.handle("goal:dispatch", (_event, threadId: unknown, action: unknown) => getRuntime().dispatchGoal(validate(idSchema, threadId), validate(goalActionSchema, action) as GoalDispatchAction));
 
-  ipcMain.handle("file:tree", (_event, projectId: unknown, relativePath: unknown) => {
+  const optionalThreadId = (value: unknown): string | undefined => value === undefined ? undefined : validate(idSchema, value);
+  const workspaceOf = (projectId: string, threadId?: string): string => getRuntime().workspaceFor(projectId, threadId);
+  ipcMain.handle("file:tree", (_event, projectId: unknown, relativePath: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    const root = getRuntime().projectPath(validatedProjectId);
-    return getRuntime().files.tree(root, relativePath === undefined ? "" : validate(z.string().max(2_000), relativePath), 3, () => getRuntime().projectPath(validatedProjectId));
+    const validatedThreadId = optionalThreadId(threadId);
+    const root = workspaceOf(validatedProjectId, validatedThreadId);
+    return getRuntime().files.tree(root, relativePath === undefined ? "" : validate(z.string().max(2_000), relativePath), 3, () => workspaceOf(validatedProjectId, validatedThreadId));
   });
-  ipcMain.handle("file:read", (_event, projectId: unknown, relativePath: unknown) => {
+  ipcMain.handle("file:read", (_event, projectId: unknown, relativePath: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    const root = getRuntime().projectPath(validatedProjectId);
-    return getRuntime().files.read(root, validate(z.string().min(1).max(2_000), relativePath), () => getRuntime().projectPath(validatedProjectId));
+    const validatedThreadId = optionalThreadId(threadId);
+    const root = workspaceOf(validatedProjectId, validatedThreadId);
+    return getRuntime().files.read(root, validate(z.string().min(1).max(2_000), relativePath), () => workspaceOf(validatedProjectId, validatedThreadId));
   });
-  ipcMain.handle("file:choose", async (_event, projectId: unknown) => {
+  ipcMain.handle("file:choose", async (_event, projectId: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    const root = getRuntime().projectPath(validatedProjectId);
+    const validatedThreadId = optionalThreadId(threadId);
+    const root = workspaceOf(validatedProjectId, validatedThreadId);
     const options = { title: "Attach File", defaultPath: root, properties: ["openFile"] as Array<"openFile"> };
     const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return null;
-    // The native dialog can stay open while the workspace changes. Re-read
-    // the Project root after it closes so a deleted/replaced root cannot
-    // retarget the attachment read through a stale path captured above.
-    return getRuntime().files.readAbsolute(getRuntime().projectPath(validatedProjectId), result.filePaths[0], () => getRuntime().projectPath(validatedProjectId));
+    return getRuntime().files.readAbsolute(workspaceOf(validatedProjectId, validatedThreadId), result.filePaths[0], () => workspaceOf(validatedProjectId, validatedThreadId));
   });
-  ipcMain.handle("file:reveal", (_event, projectId: unknown, relativePath: unknown) => getRuntime().revealFile(
+  ipcMain.handle("file:reveal", (_event, projectId: unknown, relativePath: unknown, threadId: unknown) => getRuntime().revealFile(
     validate(idSchema, projectId),
     validate(z.string().min(1).max(2_000), relativePath),
+    optionalThreadId(threadId),
   ));
-  ipcMain.handle("file:search", (_event, projectId: unknown, query: unknown) => {
+  ipcMain.handle("file:search", (_event, projectId: unknown, query: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    const root = getRuntime().projectPath(validatedProjectId);
-    return getRuntime().files.search(root, validate(z.string().min(1).max(500), query), () => getRuntime().projectPath(validatedProjectId));
+    const validatedThreadId = optionalThreadId(threadId);
+    const root = workspaceOf(validatedProjectId, validatedThreadId);
+    return getRuntime().files.search(root, validate(z.string().min(1).max(500), query), () => workspaceOf(validatedProjectId, validatedThreadId));
+  });
+  ipcMain.handle("file:list-paths", (_event, projectId: unknown, query: unknown, threadId: unknown) => {
+    const validatedProjectId = validate(idSchema, projectId);
+    const validatedThreadId = optionalThreadId(threadId);
+    const root = workspaceOf(validatedProjectId, validatedThreadId);
+    return getRuntime().files.listPaths(root, validate(z.string().max(500), query), () => workspaceOf(validatedProjectId, validatedThreadId));
   });
 
-  ipcMain.handle("git:status", (_event, projectId: unknown) => {
+  ipcMain.handle("git:status", (_event, projectId: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    return getRuntime().git.status(getRuntime().projectPath(validatedProjectId), () => getRuntime().projectPath(validatedProjectId));
+    const validatedThreadId = optionalThreadId(threadId);
+    return getRuntime().git.status(workspaceOf(validatedProjectId, validatedThreadId), () => workspaceOf(validatedProjectId, validatedThreadId));
   });
-  ipcMain.handle("git:diff", (_event, projectId: unknown) => {
+  ipcMain.handle("git:diff", (_event, projectId: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    return getRuntime().git.diff(getRuntime().projectPath(validatedProjectId), () => getRuntime().projectPath(validatedProjectId));
+    const validatedThreadId = optionalThreadId(threadId);
+    return getRuntime().git.diff(workspaceOf(validatedProjectId, validatedThreadId), () => workspaceOf(validatedProjectId, validatedThreadId));
   });
-  ipcMain.handle("git:commit", (_event, projectId: unknown, message: unknown) => {
+  ipcMain.handle("git:review", (_event, projectId: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
-    return getRuntime().git.commit(getRuntime().projectPath(validatedProjectId), validate(z.string().min(1).max(1_000), message), () => getRuntime().projectPath(validatedProjectId));
+    const validatedThreadId = optionalThreadId(threadId);
+    return getRuntime().git.review(workspaceOf(validatedProjectId, validatedThreadId), () => workspaceOf(validatedProjectId, validatedThreadId));
   });
-  ipcMain.handle("terminal:start", (_event, projectId: unknown) => {
+  ipcMain.handle("git:commit", (_event, projectId: unknown, message: unknown, threadId: unknown) => {
     const validatedProjectId = validate(idSchema, projectId);
+    const validatedThreadId = optionalThreadId(threadId);
+    return getRuntime().git.commit(workspaceOf(validatedProjectId, validatedThreadId), validate(z.string().min(1).max(1_000), message), () => workspaceOf(validatedProjectId, validatedThreadId));
+  });
+  ipcMain.handle("terminal:start", (_event, projectId: unknown, threadId: unknown) => {
+    const validatedProjectId = validate(idSchema, projectId);
+    const validatedThreadId = optionalThreadId(threadId);
     return getRuntime().terminal.start(
     validatedProjectId,
-    getRuntime().projectPath(validatedProjectId),
+    workspaceOf(validatedProjectId, validatedThreadId),
     (sessionId, data) => sendToRenderer({ type: "terminal.output", projectId: validatedProjectId, sessionId, data }),
     (sessionId, exitCode) => sendToRenderer({ type: "terminal.exit", projectId: validatedProjectId, sessionId, exitCode }),
-    () => getRuntime().projectPath(validatedProjectId),
+    () => workspaceOf(validatedProjectId, validatedThreadId),
     );
   });
   ipcMain.handle("terminal:write", (_event, projectId: unknown, sessionId: unknown, data: unknown) => {

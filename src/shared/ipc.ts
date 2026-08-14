@@ -1,7 +1,7 @@
-import type { AgentImage, AgentMessage, AppLocations, AppSettings, AppSnapshot, GoalState, PermissionScope, PiAuthInfo, PiContextInfo, PiModelInfo, PiSessionUsage, PiThinkingLevel, PiThinkingState, Project, Thread, VerificationResult, ZomiEvent } from "./domain";
+import type { AgentImage, AgentMessage, AppLocations, AppSettings, AppSnapshot, GoalState, PermissionScope, PiAuthInfo, PiContextInfo, PiModelInfo, PiSessionUsage, PiThinkingLevel, PiThinkingState, Project, Thread, ThreadCreateOptions, VerificationResult, ZomiEvent } from "./domain";
 import type { GoalDispatchAction } from "./goal";
 import type { FileContent, FileNode } from "./files";
-import type { GitStatus } from "./git";
+import type { GitReview, GitStatus } from "./git";
 import type { TerminalSession } from "./terminal";
 import type { McpServerInput, McpServerSummary, McpToolInfo } from "./mcp";
 import type { WebSearchInput, WebSearchSummary } from "./web-search";
@@ -16,11 +16,13 @@ export interface ZomiApi {
     addProject(path: string): Promise<Project>;
   };
   projects: {
-    createThread(projectId: string, title?: string): Promise<Thread>;
+    createThread(projectId: string, title?: string, options?: ThreadCreateOptions): Promise<Thread>;
     renameThread(threadId: string, title: string): Promise<Thread>;
     archiveThread(threadId: string): Promise<Thread>;
     unarchiveThread(threadId: string): Promise<Thread>;
     deleteThread(threadId: string): Promise<Thread>;
+    forkThread(threadId: string, messageId?: string): Promise<Thread>;
+    revertThread(threadId: string, messageId: string): Promise<Thread>;
   };
   agent: {
     open(threadId: string): Promise<{ sessionFile?: string; messages: AgentMessage[]; context: PiContextInfo; thinking: PiThinkingState; usage?: PiSessionUsage }>;
@@ -51,19 +53,21 @@ export interface ZomiApi {
     dispatch(threadId: string, action: GoalDispatchAction): Promise<GoalState>;
   };
   files: {
-    tree(projectId: string, relativePath?: string): Promise<FileNode[]>;
-    read(projectId: string, relativePath: string): Promise<FileContent>;
-    choose(projectId: string): Promise<FileContent | null>;
-    reveal(projectId: string, relativePath: string): Promise<void>;
-    search(projectId: string, query: string): Promise<Array<{ path: string; line: number; text: string }>>;
+    tree(projectId: string, relativePath?: string, threadId?: string): Promise<FileNode[]>;
+    read(projectId: string, relativePath: string, threadId?: string): Promise<FileContent>;
+    choose(projectId: string, threadId?: string): Promise<FileContent | null>;
+    reveal(projectId: string, relativePath: string, threadId?: string): Promise<void>;
+    search(projectId: string, query: string, threadId?: string): Promise<Array<{ path: string; line: number; text: string }>>;
+    listPaths(projectId: string, query: string, threadId?: string): Promise<string[]>;
   };
   git: {
-    status(projectId: string): Promise<GitStatus>;
-    diff(projectId: string): Promise<string>;
-    commit(projectId: string, message: string): Promise<string>;
+    status(projectId: string, threadId?: string): Promise<GitStatus>;
+    diff(projectId: string, threadId?: string): Promise<string>;
+    review(projectId: string, threadId?: string): Promise<GitReview>;
+    commit(projectId: string, message: string, threadId?: string): Promise<string>;
   };
   terminal: {
-    start(projectId: string): Promise<TerminalSession>;
+    start(projectId: string, threadId?: string): Promise<TerminalSession>;
     write(projectId: string, sessionId: string, data: string): Promise<void>;
     resize(projectId: string, sessionId: string, cols: number, rows: number): Promise<void>;
     stop(projectId: string, sessionId: string): Promise<void>;

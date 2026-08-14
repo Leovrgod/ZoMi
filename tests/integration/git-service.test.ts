@@ -59,6 +59,25 @@ describe("Git service", () => {
     expect(calls).toBeGreaterThan(1);
   });
 
+  it("creates a review snapshot and an isolated worktree", async () => {
+    const root = mkdtempSync(join(tmpdir(), "zomi-git-worktree-"));
+    const worktree = join(tmpdir(), "zomi-git-worktree-checkout-" + Date.now());
+    tempRoots.push(root, worktree);
+    execFileSync("git", ["init", "-q", root]);
+    execFileSync("git", ["-C", root, "config", "user.email", "zomi-test@example.invalid"]);
+    execFileSync("git", ["-C", root, "config", "user.name", "ZoMi Test"]);
+    writeFileSync(join(root, "README.md"), "# ZoMi\n");
+    execFileSync("git", ["-C", root, "add", "README.md"]);
+    execFileSync("git", ["-C", root, "commit", "-qm", "baseline"]);
+    writeFileSync(join(root, "README.md"), "# Changed\n");
+    const service = new GitService();
+    const review = await service.review(root);
+    expect(review.files.some((file) => file.path === "README.md")).toBe(true);
+    await service.addWorktree(root, worktree, "zomi/testwt");
+    expect((await service.status(worktree)).isRepository).toBe(true);
+    await service.removeWorktree(root, worktree);
+  });
+
   it("does not let inherited Git workspace variables redirect the real repository", async () => {
     const root = mkdtempSync(join(tmpdir(), "zomi-git-env-root-"));
     const redirected = mkdtempSync(join(tmpdir(), "zomi-git-env-redirected-"));
