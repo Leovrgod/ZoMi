@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { dirname, relative } from "node:path";
-import type { AgentImage, AgentMessage, AppLocations, AppSettings, AppSnapshot, AuthPromptData, GoalState, PermissionOutcome, PermissionScope, PiAuthInfo, PiContextInfo, PiModelInfo, PiSessionUsage, PiThinkingLevel, PiThinkingState, Project, Thread, VerificationResult, ZomiEvent } from "../shared/domain";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import type { AgentImage, AgentMessage, AppLocations, AppSettings, AppSnapshot, AuthPromptData, GoalState, PermissionOutcome, PermissionScope, PiAuthInfo, PiContextInfo, PiModelInfo, PiSessionUsage, PiThinkingLevel, PiThinkingState, Project, Thread, ThreadCreateOptions, VerificationResult, ZomiEvent } from "../shared/domain";
 import type { GoalAction, GoalDispatchAction } from "../shared/goal";
 import { AppDatabase } from "./persistence/database";
 import { FileService } from "./services/file-service";
@@ -20,6 +21,8 @@ import { redactSensitiveText, safeValue } from "../shared/pi-events";
 import { classifyToolRisk, commandTouchesOutsideWorkspace, commandTouchesSensitivePath, evaluateToolPolicy, isPathInside, isSensitivePath, permissionKeyForTool, resolveWorkspacePath } from "../shared/permissions";
 import { commandHasUnresolvedPathExpansion, commandTouchesCanonicalOutsideWorkspace, toolInputLeavesCanonicalWorkspaceSync } from "../shared/workspace-boundary";
 import { isAllowedPreviewUrl } from "../shared/preview";
+import { forkTranscript } from "../shared/session-fork";
+import { isManagedWorktreePath, plannedWorktreePath, worktreeBranchName } from "../shared/worktree";
 
 interface PendingPermission {
   threadId: string;
@@ -98,11 +101,7 @@ export class AppRuntime {
     const permissionGate: PiPermissionGate = {
       profile: () => this.db.getSettings().defaultPermissionProfile,
       planMode: (threadId) => this.planModeThreads.has(threadId),
-      workspacePath: (threadId) => {
-        const thread = this.db.getThread(threadId);
-        if (!thread) throw new Error("Thread is no longer available");
-        return this.projects.getProjectPath(thread.projectId);
-      },
+      workspacePath: (threadId) => this.threadWorkspace(threadId),
       planModeDecision: (threadId, toolName) => {
         if (!toolName.startsWith("mcp_") && !toolName.startsWith("mcp__")) return undefined;
         const thread = this.db.getThread(threadId);
@@ -149,6 +148,7 @@ export class AppRuntime {
       this.blockExecutingGoalOnAgentFailure(event.threadId, event.message);
     }
     if (event.type === "agent.status" && event.status === "idle") {
+      void this.recordThreadCheckpoint(event.threadId).catch(() => undefined);
       if (this.suppressGoalVerificationOnIdle.has(event.threadId)) return;
       const activeGoal = this.readGoal(event.threadId);
       if (activeGoal?.status === "executing") {
@@ -176,7 +176,7 @@ export class AppRuntime {
     if (!thread) return undefined;
     let projectPath: string;
     try {
-      projectPath = this.projects.getProjectPath(thread.projectId);
+      projectPath = this.threadWorkspace(event.threadId);
     } catch {
       return undefined;
     }
@@ -245,8 +245,13 @@ export class AppRuntime {
     return this.projects.addProject(path);
   }
 
-  createThread(projectId: string, title?: string): Thread {
-    return this.projects.createThread(projectId, title);
+  createThread(projectId: string, title?: string, options: ThreadCreateOptions = {}): Thread {
+    return this.projects.createThread(projectId, title, options);
+  }
+
+  async createWorktreeThread(projectId: string, title?: string, options: ThreadCreateOptions = {}): Promise<Thread> {
+    const thread = this.projects.createThread(projectId, title ?? "Worktree Thread", options);
+    return this.attachWorktree(thread, { ...options, worktree: true });
   }
 
   renameThread(threadId: string, title: string): Thread {
@@ -304,6 +309,13 @@ export class AppRuntime {
         if (sessionFile) {
           await this.sessionFiles.trashSessionFile(sessionFile, this.pi.getDefaultDataLocations().sessionsDir, referencedSessionFiles);
         }
+        if (thread.worktreePath) {
+          try {
+            await this.git.removeWorktree(this.projects.getProjectPath(thread.projectId), thread.worktreePath, () => this.projects.getProjectPath(thread.projectId));
+          } catch {
+            // Metadata still deletes; leftover worktrees can be pruned later.
+          }
+        }
         return this.projects.deleteThread(threadId);
       }, true);
     } finally {
@@ -359,11 +371,11 @@ export class AppRuntime {
     this.assertRuntimeOpen();
     const thread = this.projects.getThread(threadId);
     if (thread.status === "archived") throw new Error("Restore this archived Thread before opening its Pi session");
-    const projectPath = this.projects.getProjectPath(thread.projectId);
+    const projectPath = this.threadWorkspace(threadId);
     const settings = this.db.getSettings();
-    await this.mcp.connectEnabled(projectPath, () => this.projects.getProjectPath(thread.projectId));
+    await this.mcp.connectEnabled(projectPath, () => this.threadWorkspace(threadId));
     this.assertRuntimeOpen();
-    this.projects.getProjectPath(thread.projectId);
+    this.threadWorkspace(threadId);
     const goal = this.readGoal(threadId);
     const goalLedgerContext = formatGoalLedger(goal);
     if (this.pi.hasSession(threadId)) {
@@ -371,7 +383,7 @@ export class AppRuntime {
       this.openThreads.add(threadId);
       return this.pi.getSessionId(threadId);
     }
-    const sessionProjectPath = this.projects.getProjectPath(thread.projectId);
+    const sessionProjectPath = this.threadWorkspace(threadId);
     const opened = await this.pi.openSession({
       threadId,
       cwd: sessionProjectPath,
@@ -379,7 +391,7 @@ export class AppRuntime {
       provider: thread.selectedProvider ?? settings.defaultProvider,
       modelId: thread.selectedModel ?? settings.defaultModel,
       thinkingLevel: thread.thinkingLevel,
-      customTools: [...this.mcp.piTools(sessionProjectPath, () => this.projects.getProjectPath(thread.projectId)), ...this.webSearch.piTools()],
+      customTools: [...this.mcp.piTools(sessionProjectPath, () => this.threadWorkspace(threadId)), ...this.webSearch.piTools()],
       goalLedgerContext,
     });
     const persistedModel = thread.selectedProvider && thread.selectedModel
@@ -467,8 +479,9 @@ export class AppRuntime {
       const sessionId = await this.ensureSession(threadId);
       await this.runAgentOperation(threadId, async () => {
         const thread = this.projects.getThread(threadId);
-        this.projects.updateThread({ ...thread, status: "running" });
-        await this.pi.prompt(threadId, text, images, sessionId);
+        const promptText = thread.forkContext ? thread.forkContext + "\n\n" + text : text;
+        this.projects.updateThread({ ...thread, status: "running", ...(thread.forkContext ? { forkContext: undefined } : {}) });
+        await this.pi.prompt(threadId, promptText, images, sessionId);
       });
     } catch (error) {
       this.blockExecutingGoalOnAgentFailure(threadId, error);
@@ -588,10 +601,104 @@ export class AppRuntime {
     await this.runAuthMutation(() => this.pi.removeAuth(provider));
   }
 
-  async revealFile(projectId: string, relativePath: string): Promise<void> {
-    const path = await this.files.resolve(this.projectPath(projectId), relativePath, () => this.projectPath(projectId));
+  async revealFile(projectId: string, relativePath: string, threadId?: string): Promise<void> {
+    const root = this.workspaceFor(projectId, threadId);
+    const path = await this.files.resolve(root, relativePath, () => this.workspaceFor(projectId, threadId));
     const { shell } = await import("electron");
     shell.showItemInFolder(path);
+  }
+
+  async forkThread(threadId: string, messageId?: string): Promise<Thread> {
+    const source = this.projects.getThread(threadId);
+    const messages = this.pi.hasSession(threadId) ? this.pi.getMessages(threadId) : [];
+    const forkContext = forkTranscript(messages, messageId);
+    const created = this.projects.createThread(source.projectId, "Fork of " + source.title, {
+      forkedFromThreadId: source.id,
+      forkContext,
+    });
+    if (source.piSessionFile && !messageId) {
+      try {
+        const sessionsDir = this.pi.getDefaultDataLocations().sessionsDir;
+        const destination = this.sessionFiles.forkDestination(sessionsDir, created.id, source.piSessionFile);
+        const copied = await this.sessionFiles.copySessionFile(source.piSessionFile, destination, sessionsDir);
+        return this.projects.updateThread({ ...created, piSessionFile: copied, forkContext: undefined, selectedProvider: source.selectedProvider, selectedModel: source.selectedModel, thinkingLevel: source.thinkingLevel });
+      } catch {
+        return created;
+      }
+    }
+    return this.projects.updateThread({ ...created, selectedProvider: source.selectedProvider, selectedModel: source.selectedModel, thinkingLevel: source.thinkingLevel });
+  }
+
+  async revertThread(threadId: string, messageId: string): Promise<Thread> {
+    const source = this.projects.getThread(threadId);
+    const checkpoint = this.db.latestThreadCheckpoint(threadId, messageId) ?? this.db.latestThreadCheckpoint(threadId);
+    const forked = await this.forkThread(threadId, messageId);
+    if (checkpoint && source.worktreePath) {
+      return this.attachWorktree(forked, { worktree: true }, checkpoint.gitSha);
+    }
+    return forked;
+  }
+
+  workspaceFor(projectId: string, threadId?: string): string {
+    if (!threadId) return this.projectPath(projectId);
+    const thread = this.projects.getThread(threadId);
+    if (thread.projectId !== projectId) throw new Error("Thread does not belong to this Project");
+    return this.threadWorkspace(threadId);
+  }
+
+  threadWorkspace(threadId: string): string {
+    const thread = this.projects.getThread(threadId);
+    if (!thread.worktreePath) return this.projects.getProjectPath(thread.projectId);
+    return this.validateWorktree(thread);
+  }
+
+  private validateWorktree(thread: Thread): string {
+    if (!thread.worktreePath) return this.projects.getProjectPath(thread.projectId);
+    const userDataDir = dirname(this.databasePath);
+    if (!isManagedWorktreePath(userDataDir, thread.projectId, thread.id, thread.worktreePath, join)) {
+      throw new Error("Worktree path is outside ZoMi's managed worktree directory");
+    }
+    this.projects.getProjectPath(thread.projectId);
+    let canonical: string;
+    try {
+      canonical = realpathSync(thread.worktreePath);
+      if (!statSync(canonical).isDirectory()) throw new Error("not a directory");
+    } catch {
+      throw new Error("Worktree is unavailable; create a new Worktree Thread");
+    }
+    return canonical;
+  }
+
+  private async attachWorktree(thread: Thread, _options: ThreadCreateOptions, startPoint?: string): Promise<Thread> {
+    const projectPath = this.projects.getProjectPath(thread.projectId);
+    const userDataDir = dirname(this.databasePath);
+    const worktreePath = plannedWorktreePath(userDataDir, thread.projectId, thread.id, join);
+    const branch = worktreeBranchName(thread.id);
+    mkdirSync(dirname(worktreePath), { recursive: true });
+    try {
+      await this.git.addWorktree(projectPath, worktreePath, branch, startPoint, () => this.projects.getProjectPath(thread.projectId));
+      return this.projects.updateThread({ ...thread, worktreePath, worktreeBranch: branch });
+    } catch (error) {
+      this.projects.deleteThread(thread.id);
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  private async recordThreadCheckpoint(threadId: string): Promise<void> {
+    const thread = this.db.getThread(threadId);
+    if (!thread || thread.status === "archived") return;
+    const workspace = this.threadWorkspace(threadId);
+    const status = await this.git.status(workspace, () => this.threadWorkspace(threadId));
+    if (!status.isRepository || !status.head) return;
+    const messages = this.pi.hasSession(threadId) ? this.pi.getMessages(threadId) : [];
+    const last = [...messages].reverse().find((message) => message.role === "assistant" || message.role === "user");
+    this.db.addThreadCheckpoint({
+      id: randomUUID(),
+      threadId,
+      messageId: last?.id ?? "turn",
+      gitSha: status.head,
+      createdAt: new Date().toISOString(),
+    });
   }
 
   async login(provider: string, type: "api_key" | "oauth", flowId: string = randomUUID()): Promise<void> {

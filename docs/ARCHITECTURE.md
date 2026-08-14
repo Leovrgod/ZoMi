@@ -84,8 +84,11 @@ must remain the same.
   previews with non-secret language hints, attachment context, and a
   main-process-only reveal operation for validated Project-relative paths.
 - TerminalService: user PTY/process sessions distinct from agent commands.
-- GitService: status/diff and explicit user-confirmed commit; sensitive-file
-  diff sections are removed before renderer delivery.
+- GitService: status/diff/review, explicit user-confirmed commit, and
+  main-process Git worktree create/remove for isolated Threads; sensitive-file
+  diff sections are removed before renderer delivery. A Worktree Thread uses
+  a ZoMi-managed checkout under user data as its workspace for Pi, Files, Git,
+  and Terminal.
 - GoalService/GoalLedger: durable goal state machine and checkpoints.
 - VerificationService: permission-gated Goal verification commands with
   bounded process lifecycle and redacted evidence.

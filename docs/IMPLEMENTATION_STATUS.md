@@ -1,10 +1,89 @@
 # ZoMi Implementation Status
 
-Last updated: 2026-08-13
+Last updated: 2026-08-14
 
 This is the durable, evidence-based checkpoint. A feature is not marked
 complete because a screen exists; the status below distinguishes implemented
 runtime paths from environment-dependent validation.
+
+## Latest Project-first navigation and language checkpoint — 2026-08-14
+
+The sidebar is now Project-first: Today/Yesterday/This week/Earlier date
+headings and the redundant top-level New Thread/New Worktree controls are
+removed. Each Project row keeps its own `+` action, so a new Thread is created
+in the Project the user clicked. The command palette, keyboard shortcut, and
+empty Project state remain available as alternate creation paths.
+
+Application settings now persist a `language` value (`en-US` or `zh-CN`) with
+legacy databases normalized to English when the field is absent or invalid.
+Settings includes an Appearance language selector, and the shell, Project /
+Thread navigation, Settings, Composer, conversation messages, command palette,
+and context rail use the local renderer translation dictionary. No server,
+account, or translation dependency was added.
+
+Evidence after this checkpoint: `npm run typecheck` passed; `npm run lint`
+passed with no warnings; `npm run build` passed typecheck, lint, 9 Vitest files
+and 197 tests, plus the Electron bundle; `npm run e2e` passed the secure bridge,
+Project-specific Thread, removed top-level controls, Chinese language toggle,
+model picker, API-key clipboard, Pi context, and Goal/session checks; and
+`npm run smoke` passed with the production Electron process alive for five
+seconds. Packaging is not rerun for this renderer/settings-only milestone. The
+MVP Goal remains active and is not marked `COMPLETED`.
+
+## Latest Project–Thread and Settings usability checkpoint — 2026-08-14
+
+The Project list now exposes a dedicated per-Project `+` action for creating a
+Thread, while the global New Thread action remains scoped to the active
+Project. The renderer passes the chosen Project identity through the existing
+main-process Project/Thread service, switches to the new Thread, and the
+Electron E2E test verifies that the persisted Thread belongs to the clicked
+Project.
+
+Settings now has a bounded full-page layout: its navigation stays fixed while
+the content body scrolls inside the settings surface. The large native model
+`select` popup is replaced by a searchable, capped custom picker with a hidden
+native fallback for keyboard/accessibility compatibility. Native controls are
+also given an explicit theme color scheme, and opening Settings first
+unmounts the native Electron Preview view so it cannot cover the renderer.
+
+Provider and Web Search key fields support normal keyboard paste and an
+explicit clipboard button, plus temporary reveal. The key remains in the
+uncontrolled input only until the main-process save call and is cleared after
+handoff; an already configured key is never read back or displayed for
+copying.
+
+Evidence: `npm run typecheck`, `npm run lint`, and the production `npm run
+build` passed with 9 Vitest files / 197 tests and the Electron bundle. The
+updated `npm run e2e` passed the Project-specific Thread, model-picker search,
+API-key clipboard/reveal, secure bridge, Pi context, and Goal restart-safety
+checks. `npm run smoke` also passed with the production Electron process alive
+for five seconds. Packaging was not rerun because this checkpoint changes
+renderer interaction surfaces only.
+
+This does not mark the MVP Goal `COMPLETED`.
+
+## Latest desktop interaction alignment checkpoint — 2026-08-13
+
+Settings is a full-page overlay with searchable sections. The Composer has a
+searchable model picker, `@` file mention results, an inline permission card,
+Enter-to-send, and a context ring. Tool cards use human labels and a Review
+entry appears after mutating tools. Diff is a per-file Review surface that can
+send a line back to the Composer. The sidebar searches Threads, groups them by
+recency, shows running/relative time, and reveals actions on hover. ⌘K/Ctrl+K
+opens a command palette. Threads can be forked or reverted to a message;
+Worktree Threads get an isolated Git checkout under the local user-data
+directory and become that Thread's workspace for Pi, Files, Git, and Terminal.
+
+Evidence: `npx tsc --noEmit` and ESLint passed. Vitest reports 196 passing
+tests plus the new workspace/UI and Git worktree cases. One pre-existing Pi
+adapter integration assertion (`read, grep, and edit tools through Pi's real
+loop`) still fails on current HEAD without these changes and is not treated as
+a regression. `npm run e2e` passed on this source: renderer loaded, the
+secure bridge is present, Project/Thread and Pi context persisted, and Goal
+restart safety plus session resume passed. Production packaging was not
+re-run in this checkpoint.
+
+This does not mark the MVP Goal `COMPLETED`.
 
 ## Latest public repository hygiene checkpoint — 2026-08-13
 
@@ -193,6 +272,13 @@ MVP Goal remains active and is not marked `COMPLETED`.
   Steer and follow-up Queue affordances, practical image drag/drop, isolated
   Preview navigation, local data/security descriptions, and recovery/error
   states are implemented.
+- Desktop interaction alignment: Settings is a searchable full-page overlay;
+  Composer has a searchable model picker, `@` file mentions, an inline
+  permission card, and a context ring; tool cards are human-readable; Diff is
+  a per-file Review panel; the sidebar searches Threads beneath their
+  Projects without date-group headings; ⌘K opens a command palette; Threads
+  can be forked, reverted to a message, or started on a ZoMi-managed Git
+  worktree.
   macOS packages now include a ZoMi-owned `build/icon.icns` instead of
   electron-builder's fallback Electron icon.
 - Both primary navigation surfaces are resizable: the Project/Thread sidebar

@@ -112,10 +112,14 @@ requires it.
 
 ### Left sidebar
 
-Show ZoMi brand, New Thread, Projects, each Project's Threads,
-active/running indicators, and Settings. Users can add/open/switch local
-Projects, create and rename Threads, safely archive/delete Threads, and
-reopen persisted Threads.
+Show ZoMi brand, Projects, each Project's Threads, active/running indicators,
+search, and Settings. Each Project row provides the primary action for
+creating a Thread in that Project; the sidebar does not add Today/Yesterday
+recency headings or duplicate top-level New Thread/New Worktree controls. Users
+can add/open/switch local Projects, create, rename, fork, and safely
+archive/delete Threads, optionally create a Git worktree Thread, and reopen
+persisted Threads. The empty state, keyboard shortcut, and command palette may
+still reach Thread creation and the same actions.
 
 ### Center conversation
 
@@ -134,9 +138,10 @@ practical. @file must add actual file context to the agent.
 
 ### Right contextual panel
 
-Provide a user-controlled, open/close, resizable panel with Preview, Diff,
-Files, Terminal, Goal, and MCP views. Agent activity may surface relevant
-entry points but must not arbitrarily take control away from the user.
+Provide a user-controlled, open/close, resizable panel with Preview, Diff /
+Review, Files, Terminal, Goal, and MCP views. Settings is a dedicated page,
+not a context-rail tab. Agent activity may surface relevant entry points but
+must not arbitrarily take control away from the user.
 
 ## 8. Browser Preview
 
@@ -241,8 +246,9 @@ create a conflicting parallel skill system.
 ## 18. Slash commands
 
 Provide an extensible command registry. MVP commands are /plan, /goal,
-/compact, /model, /new, and /settings. Adapt Pi command semantics where
-available; ZoMi workflow commands are implemented by the application layer.
+/compact, /model, /new, /fork, /review, /worktree, and /settings. Adapt Pi
+command semantics where available; ZoMi workflow commands are implemented by
+the application layer.
 
 ## 19. Plan Mode
 
@@ -348,9 +354,12 @@ explain how to enable one rather than silently using an uncontrolled service.
 ## 26. Settings
 
 Provide General, Appearance, Providers, Models, Permissions, MCP, Web Search,
-and Advanced/About settings. Include theme, default model/profile, provider
-auth, MCP/search configuration, and useful local data/session locations.
-Separate settings UI from secrets.
+and Advanced/About settings. Include language, theme, default model/profile,
+provider auth, MCP/search configuration, and useful local data/session
+locations. Separate settings UI from secrets. The initial language is English
+(`en-US`), and Simplified Chinese (`zh-CN`) is selectable and persisted in
+local application settings; localized UI text must not move credentials into
+renderer storage or require a ZoMi backend.
 
 ## 27. UX quality
 

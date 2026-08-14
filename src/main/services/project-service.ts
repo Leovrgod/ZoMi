@@ -2,7 +2,7 @@ import { basename, resolve } from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import type { Project, Thread } from "../../shared/domain";
+import type { Project, Thread, ThreadCreateOptions } from "../../shared/domain";
 import type { AppDatabase } from "../persistence/database";
 
 export class ProjectService {
@@ -55,10 +55,19 @@ export class ProjectService {
     return thread;
   }
 
-  createThread(projectId: string, title = "New Thread"): Thread {
+  createThread(projectId: string, title = "New Thread", options: ThreadCreateOptions = {}): Thread {
     this.getProject(projectId);
     const now = new Date().toISOString();
-    return this.db.upsertThread({ id: randomUUID(), projectId, title: title.trim() || "New Thread", status: "idle", createdAt: now, updatedAt: now });
+    return this.db.upsertThread({
+      id: randomUUID(),
+      projectId,
+      title: (options.title ?? title).trim() || "New Thread",
+      status: "idle",
+      createdAt: now,
+      updatedAt: now,
+      forkedFromThreadId: options.forkedFromThreadId,
+      forkContext: options.forkContext,
+    });
   }
 
   renameThread(threadId: string, title: string): Thread {

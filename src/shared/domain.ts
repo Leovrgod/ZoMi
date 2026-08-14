@@ -1,6 +1,7 @@
 export type PermissionProfile = "read-only" | "agent" | "full-access";
 export type PermissionScope = "once" | "thread" | "workspace";
 export type PermissionOutcome = "approved" | "denied" | "cancelled";
+export type Language = "en-US" | "zh-CN";
 export type ThreadStatus = "idle" | "running" | "error" | "archived";
 export type GoalStatus = "planning" | "executing" | "verifying" | "paused" | "blocked" | "completed" | "stopped";
 export type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -32,9 +33,30 @@ export interface Thread {
   thinkingLevel?: PiThinkingLevel;
   /** Provider-agnostic usage/context snapshot reported by the live Pi session. */
   usage?: PiSessionUsage;
+  /** Main-process-created Git worktree used as this Thread's workspace. */
+  worktreePath?: string;
+  worktreeBranch?: string;
+  forkedFromThreadId?: string;
+  /** Bounded conversation excerpt injected into the first prompt after a fork/revert. */
+  forkContext?: string;
   status: ThreadStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ThreadCreateOptions {
+  title?: string;
+  worktree?: boolean;
+  forkedFromThreadId?: string;
+  forkContext?: string;
+}
+
+export interface ThreadCheckpoint {
+  id: string;
+  threadId: string;
+  messageId: string;
+  gitSha: string;
+  createdAt: string;
 }
 
 export interface GoalCriterion {
@@ -117,6 +139,7 @@ export interface GoalCheckpoint {
 }
 
 export interface AppSettings {
+  language: Language;
   theme: "system" | "light" | "dark";
   defaultPermissionProfile: PermissionProfile;
   defaultProvider?: string;

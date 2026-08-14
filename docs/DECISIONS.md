@@ -5837,6 +5837,90 @@ but failed only at NSIS `makensis` spawn with `Unknown system error -86`; no
 Windows process was launched on the macOS host. The Windows target-native
 runtime/installer/PTY acceptance remains open.
 
+## ADR-209 — Desktop interaction follows local command-center grammar
+
+Date: 2026-08-13
+
+Context: Codex Desktop, Waku, and Cindy show that a coding-agent desktop is a
+command center: Settings is a page, review is first-class, and parallel work
+is isolated. ZoMi already had the capabilities but presented them as a single
+right-rail form and a JSON tool dump.
+
+Decision: Keep ZoMi's Project/Thread naming and local-first Pi adapter. Learn
+the interaction grammar without copying brands or adding a ZoMi cloud:
+Settings is a full-page searchable overlay; Composer owns model search, file
+mentions, and approvals; Diff is a Review panel; Threads can fork, revert to a
+message, and optionally run in a ZoMi-managed Git worktree under user data.
+Worktree paths are created only by the main process and re-checked before use.
+
+Alternatives rejected: putting Settings in the right rail forever; resetting
+the main Project checkout on revert; accepting renderer-supplied worktree
+paths; copying Cindy's account/IM/plugin surface.
+
+## ADR-210 — Make Project-scoped Thread creation and Settings controls explicit
+
+Date: 2026-08-14
+
+Context: A Project is the workspace boundary, while a Thread is the durable
+conversation inside that workspace. The previous sidebar made the global New
+Thread action easy to miss and did not make it obvious how to start a Thread
+for a particular Project. The Settings page also delegated a 1,220-model
+choice to the platform's native select popup, which could render as a large
+black region in the light theme, and its secret fields did not provide a clear
+clipboard affordance.
+
+Decision: Keep Project and Thread as separate persisted entities and expose a
+small `+` action on every Project row. That action passes the clicked Project
+ID through the existing main-process service, creates and selects the new
+Thread, and leaves the global New Thread action scoped to the active Project.
+Settings uses a fixed navigation column plus an independently scrolling body,
+an explicitly themed native-control surface, and a bounded searchable custom
+model picker with a hidden native select fallback. API-key fields remain
+uncontrolled renderer inputs: keyboard paste and an explicit clipboard button
+are supported, temporary reveal is opt-in, and the field is cleared after the
+main process receives the secret. Opening Settings unmounts the native Preview
+view first so Electron's child view cannot cover the settings surface.
+
+Alternatives rejected: adding Threads only through a global button; rendering
+all models through an unbounded native popup; copying configured secrets back
+into renderer state; or relying on z-index to place an HTML Settings overlay
+above an Electron `WebContentsView`.
+
+Evidence: the Project-specific Thread and Settings interaction paths are
+covered by `scripts/e2e.ts`; typecheck, lint, 197 Vitest tests, production
+bundle, and Electron smoke passed on 2026-08-14.
+
+## ADR-211 — Keep navigation Project-first and localize the desktop surface
+
+Date: 2026-08-14
+
+Context: The sidebar's date headings made Threads look like a global activity
+feed even though each Thread belongs to a Project. The top-level New Thread and
+New Worktree controls duplicated actions that are clearer on the Project row or
+in the command palette. The desktop surface also needed a user-controlled
+Chinese language option without adding a service dependency.
+
+Decision: Render Projects as the primary sidebar hierarchy and list the active
+Project's Threads directly beneath it, without Today/Yesterday or other
+recency-group headings. Keep Thread creation on each Project's `+` action and
+retain the command palette, keyboard shortcut, and empty-state action as
+alternate entry points. Store `language` beside the existing local
+`AppSettings`, default to `en-US`, accept `zh-CN`, and translate renderer copy
+through a small local dictionary/provider. Legacy settings are normalized to
+English at read time; credentials and Pi data remain behind the existing
+main-process boundaries.
+
+Alternatives rejected: keeping date buckets would preserve a misleading
+global chronology; leaving both top-level buttons would keep duplicate entry
+points; adding a remote translation service would violate ZoMi's local-first
+boundary; and storing language only in renderer state would make the setting
+surprising after restart.
+
+Evidence: source E2E asserts the removed top-level controls are absent, the
+Project-specific Thread path remains persisted, and Settings can switch to
+Chinese and back. The final typecheck, lint, production build, E2E, and smoke
+results are recorded in `docs/IMPLEMENTATION_STATUS.md`.
+
 ## ADR-208 — Publish source with explicit open-source hygiene boundaries
 
 Date: 2026-08-13

@@ -112,6 +112,36 @@ export class FileService {
     return results.slice(0, 500);
   }
 
+  async listPaths(root: string, query: string, validateRoot?: ValidateWorkspaceRoot): Promise<string[]> {
+    const canonicalRoot = await this.canonicalWorkspaceRoot(root, validateRoot);
+    const needle = query.trim().toLowerCase();
+    const paths: string[] = [];
+    const walk = async (relativeDirectory: string): Promise<void> => {
+      if (paths.length >= 80) return;
+      await this.canonicalWorkspaceRoot(root, validateRoot);
+      const directory = normalizeWorkspacePath(canonicalRoot, relativeDirectory);
+      const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+        if (isTransientFileRace(error)) return [];
+        throw stableFileServiceError("Could not list workspace files", error);
+      });
+      for (const entry of entries) {
+        if (paths.length >= 80) return;
+        const childPath = join(directory, entry.name);
+        const childRelative = relative(canonicalRoot, childPath);
+        if (isSensitivePath(childRelative)) continue;
+        if (entry.isDirectory()) {
+          if (!entry.name.startsWith(".") && !IGNORED_DIRECTORIES.has(entry.name)) await walk(childRelative);
+          continue;
+        }
+        if (!entry.isFile() || entry.name.startsWith(".")) continue;
+        if (!needle || childRelative.toLowerCase().includes(needle) || entry.name.toLowerCase().includes(needle)) paths.push(childRelative);
+      }
+    };
+    await walk("");
+    await this.canonicalWorkspaceRoot(root, validateRoot);
+    return paths;
+  }
+
   languageFor(path: string): string { return extname(basename(path)).replace(".", "") || "text"; }
 
   private async safePath(root: string, relativePath: string, validateRoot?: ValidateWorkspaceRoot): Promise<string> {
